@@ -13,23 +13,40 @@ The folder is a sibling of the runner's own `_temp` and `_tool` folders.
 | Path under `_work/_nwb_benchmarks/` | Notes |
 | --- | --- |
 | `home/` | `HOME` for every job step. Holds `.nwb_benchmarks/{results,machines,environments,logs}` written by the suite, `.nwb_benchmarks/runner/pending/` (files not yet seen in the results repository; every run sends them to the upload job again until they appear there) and `.nwb_benchmarks/runner/uploaded/` (archive, safe to delete), the download cache `.cache/nwb_benchmarks/`, `.asv-machine.json`, and conda's `.conda/`. |
-| `miniforge3/` | conda, installed by the Set up runner workflow; the only conda the jobs use unless `conda_root` says otherwise. Benchmark environments are created inside it and removed at the end of every job unless `keep_conda_env: true`, in which case the next job updates the existing environment from the environment file instead of rebuilding it, and rebuilds it from scratch once it is 30 days old. |
-| `tools/Wireshark.app/` | macOS only: Wireshark copied by the Set up runner workflow; its `tshark` is used automatically. |
-| `toolchain/` | git and, on Linux, conda-forge's C and C++ compiler, installed from conda-forge by the Set up runner workflow when the machine has none. Its own `bin/` is never put on `PATH`. |
+| `miniforge3/` | conda, installed by the first job; the only conda the jobs use unless `conda_root` says otherwise. Benchmark environments are created inside it and removed at the end of every job unless `keep_conda_env: true`, in which case the next job updates the existing environment from the environment file instead of rebuilding it, and rebuilds it from scratch once it is 30 days old. |
+| `tools/Wireshark.app/` | macOS only: Wireshark, copied by the first job that can capture with it; its `tshark` is used automatically. |
+| `toolchain/` | git and, on Linux, conda-forge's C and C++ compiler, installed from conda-forge when the machine has none. Its own `bin/` is never put on `PATH`. |
 | `bin/` | Links to `git`, `cc`, `gcc`, `c++` and `g++` in `toolchain/`. The first step of every job puts this folder first on `PATH` and, when it holds the compiler, points `CC` and `CXX` at it. |
 
 The clone of `nwb-benchmarks` lives in the job workspace (`_work/nwb-benchmarks-runners/.../nwb-benchmarks`) and is removed at the end of every job.
 Result files stay owned by the runner's user even after a `sudo` run; the workflow restores ownership of the whole state directory itself.
 
-## What the Set up runner workflow installs
+## What every job installs when it is missing
 
-- conda: the workflow installs [Miniforge](https://github.com/conda-forge/miniforge) under `<runner>/_work/_nwb_benchmarks/miniforge3`. A conda already on the machine is deliberately ignored, because its environments would live outside `_work`; to use one anyway, point the `conda_root` input at it.
-- git and a C compiler: when the machine has none, the workflow installs them from conda-forge into `<runner>/_work/_nwb_benchmarks/toolchain`.
+An early step of every benchmark job looks for the programs below and installs those the machine lacks.
+Usually only the first job on a machine has anything to do; that job also writes what it installed to its summary.
+The job fails when conda or git cannot be installed, and goes on with a warning when the compiler or `tshark` cannot.
+
+- conda: the job installs [Miniforge](https://github.com/conda-forge/miniforge) under `<runner>/_work/_nwb_benchmarks/miniforge3`. A conda already on the machine is deliberately ignored, because its environments would live outside `_work`; to use one anyway, point the `conda_root` input at it.
+- git and a C compiler: when the machine has none, the job installs them from conda-forge into `<runner>/_work/_nwb_benchmarks/toolchain`.
   Only `git` and the compiler commands are linked into `_work/_nwb_benchmarks/bin`, which every job puts first on `PATH`, so nothing else in that folder shadows the machine's own programs.
   git is required.
   The compiler is only used when a package in the upstream environment file has no prebuilt wheel for the Python version it pins; on Linux it is conda-forge's GCC, about 1 GB on disk.
   On macOS a compiler cannot come from conda-forge, because it needs Apple's SDK; if a build ever needs one, run `xcode-select --install` once on the machine.
-- [`tshark`](https://tshark.dev/setup/install) (part of Wireshark), for the network tracking benchmarks. The workflow installs it: on macOS it copies `Wireshark.app` under `_work`, where its `tshark` is found automatically; on Linux it installs the distribution package when the runner's user has passwordless `sudo`, and otherwise prints the command. On Windows install Wireshark and set `tshark_path`.
+- [`tshark`](https://tshark.dev/setup/install) (part of Wireshark), for the network tracking benchmarks. On macOS the job copies `Wireshark.app` under `_work`, where its `tshark` is found automatically; on Linux it installs the distribution package. It does so only when it can capture with `tshark`, that is when the runner runs as root, or its user has passwordless `sudo` and `use_sudo` is not `false`: the benchmarks are skipped without `tshark`, but fail when it is present and cannot capture. On Windows install Wireshark and set `tshark_path`.
+
+### The Set up runner workflow
+
+**Actions → Set up runner → Run workflow**, with the runner's label, installs the same things by hand, with the same script.
+No runner needs it, but it is useful:
+
+- to check a machine before its first benchmark. It reports the programs it found, `sudo`, the default network interface, and disk space, builds the benchmark conda environment once to prove the toolchain works, and lists any lines to add to the runner's workflow file.
+- to repair a machine. It can be re-run at any time and only installs what is missing.
+- on a machine without passwordless `sudo`: it prints the commands that a person has to run there as root.
+- to let a Linux runner capture packets without root (`capture_without_root`, see [Without passwordless `sudo`](../README.md#without-passwordless-sudo)).
+- to take Wireshark for macOS from another address when the default download fails (`wireshark_dmg_url`).
+
+Unlike a benchmark job, it also installs `tshark` on a Mac whose runner cannot use `sudo`.
 
 ## Reusable workflow and composite actions
 
@@ -105,11 +122,11 @@ The token is only used by the upload job, which runs on a GitHub-hosted runner a
 | Symptom | What to do |
 | --- | --- |
 | Job stays "Waiting for a runner to pick up this job" | The runner is offline or its label differs from the workflow's `runner` value. Check **Settings → Actions → Runners** and `./svc.sh status` on the machine. |
-| `No conda installation under .../_work/_nwb_benchmarks/miniforge3` | Run the **Set up runner** workflow for this runner, or set the `conda_root` input to use an installation elsewhere. |
+| `No conda installation under .../_work/_nwb_benchmarks/miniforge3` | Every job installs Miniforge there by itself, except on Windows: install it there by hand, or set the `conda_root` input to use an installation elsewhere. |
 | Upload job fails with `RESULTS_UPLOAD_TOKEN is empty` | The repository secret `RESULTS_UPLOAD_TOKEN` does not exist, or the runner's workflow file does not pass it in its `secrets:` block. The result files stay pending on the machine and go with its next run once fixed. |
 | Upload job's push rejected with 403 / authentication failed | The token expired or its owner lacks write access to `results_repository`. Replace the `RESULTS_UPLOAD_TOKEN` secret. |
 | Network tracking benchmarks skipped or failing | Install `tshark` or set `tshark_path`; set `network_interface`; grant passwordless `sudo` (macOS/Linux). |
 | `Passwordless sudo is not available` warning | Grant it as in step 2 of "Adding a runner" in the README, pick an option under "Without passwordless `sudo`", or set `use_sudo: false` to accept skipping the network tracking benchmarks. |
 | `Permission denied` under `_work/_nwb_benchmarks` | Leftovers from an interrupted `sudo` run: `sudo chown -R "$(id -un)" <runner>/_work/_nwb_benchmarks`. |
-| `No such file or directory: 'gcc'` / `Failed to build numcodecs` during `conda env create` | A package in the upstream environment file has no prebuilt wheel for the Python version it pins, so pip compiles it and finds no C compiler. On Linux, re-run **Set up runner**, which installs conda-forge's GCC under `_work` when the machine has none; on macOS run `xcode-select --install` once on the machine. If the compile itself fails, fix the pins in `environments/nwb_benchmarks.yaml` upstream. The **Set up runner** summary shows which compiler the jobs use. |
+| `No such file or directory: 'gcc'` / `Failed to build numcodecs` during `conda env create` | A package in the upstream environment file has no prebuilt wheel for the Python version it pins, so pip compiles it and finds no C compiler. On Linux the job installs conda-forge's GCC under `_work` when the machine has none; if that failed, the group "git and a C compiler" near the start of its log says why. On macOS run `xcode-select --install` once on the machine. If the compile itself fails, fix the pins in `environments/nwb_benchmarks.yaml` upstream. The same group shows which compiler the job uses. |
 | `conda env create` fails | Check free disk space and `conda clean --all`; the environment file pins Python and uses `pip` for most packages, so network access to PyPI is required. |

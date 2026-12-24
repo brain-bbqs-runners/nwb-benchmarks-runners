@@ -47,14 +47,24 @@ normalize_bool() {
   esac
 }
 
+# Prints "auto", "true" or "false": how NWB_BENCHMARKS_USE_SUDO, the use_sudo input, is set.
+sudo_mode() {
+  case "$(printf '%s' "${NWB_BENCHMARKS_USE_SUDO:-auto}" | tr '[:upper:]' '[:lower:]')" in
+    auto) printf 'auto\n' ;;
+    true | yes | 1) printf 'true\n' ;;
+    false | no | 0) printf 'false\n' ;;
+    *) die "Unrecognized NWB_BENCHMARKS_USE_SUDO value '$NWB_BENCHMARKS_USE_SUDO' (expected auto, true, or false)." ;;
+  esac
+}
+
 # Everything the runner keeps between jobs lives in one directory under the runner's
 # _work folder (a sibling of _temp and _tool), never in the real home directory:
 #
 #   <runner>/_work/_nwb_benchmarks/home        HOME for every step: ~/.nwb_benchmarks, caches, ~/.asv-machine.json
-#   <runner>/_work/_nwb_benchmarks/miniforge3  conda installed by the Set up runner workflow
-#   <runner>/_work/_nwb_benchmarks/tools       Wireshark.app (macOS), copied by that workflow for its tshark
+#   <runner>/_work/_nwb_benchmarks/miniforge3  conda, installed by setup_requirements.sh
+#   <runner>/_work/_nwb_benchmarks/tools       Wireshark.app (macOS), copied by that script for its tshark
 #   <runner>/_work/_nwb_benchmarks/toolchain   git and (Linux) a C/C++ compiler from conda-forge, installed by that
-#                                              workflow when the machine has none
+#                                              script when the machine has none
 #   <runner>/_work/_nwb_benchmarks/bin         links to just those programs; this, not toolchain/bin, goes on PATH
 #
 # NWB_BENCHMARKS_STATE_DIR overrides the location. Outside a runner (local testing) it
@@ -71,8 +81,8 @@ state_dir() {
 
 # Prints the root directory of the conda installation to use: CONDA_ROOT when set, else the
 # Miniforge under the state directory. A conda found on PATH or in the user's home is
-# deliberately ignored, because its environments would live outside _work; the Set up
-# runner workflow installs the one under _work.
+# deliberately ignored, because its environments would live outside _work;
+# setup_requirements.sh installs the one under _work.
 find_conda_root() {
   if [ -n "${CONDA_ROOT:-}" ]; then
     if [ -f "$CONDA_ROOT/etc/profile.d/conda.sh" ]; then
@@ -111,7 +121,7 @@ find_tshark() {
   return 1
 }
 
-# The Set up runner workflow installs whatever the machine lacks of git and (on Linux) a C/C++
+# setup_requirements.sh installs whatever the machine lacks of git and (on Linux) a C/C++
 # compiler into the toolchain prefix and links only those programs into <state>/bin. Putting
 # that directory on PATH, rather than the prefix's own bin, keeps the prefix's other programs
 # (perl, openssl, curl, ...) from shadowing the system's.

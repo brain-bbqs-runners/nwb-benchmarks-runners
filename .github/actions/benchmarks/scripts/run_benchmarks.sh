@@ -119,9 +119,9 @@ fi
 # --- sudo ---------------------------------------------------------------------------
 # The network tracking benchmarks need root on macOS and Linux (psutil.net_connections).
 USE_SUDO=false
-sudo_mode="$(printf '%s' "${NWB_BENCHMARKS_USE_SUDO:-auto}" | tr '[:upper:]' '[:lower:]')"
+sudo_mode="$(sudo_mode)"
 case "$sudo_mode" in
-  auto | "")
+  auto)
     if is_windows; then
       :
     elif sudo -n true 2> /dev/null; then
@@ -130,15 +130,14 @@ case "$sudo_mode" in
       warn "Passwordless sudo is not available for $(id -un), so the network tracking benchmarks will fail or be skipped. Grant passwordless sudo to this user, or set NWB_BENCHMARKS_USE_SUDO=false to silence this warning."
     fi
     ;;
-  true | yes | 1)
+  true)
     if is_windows; then
       die "NWB_BENCHMARKS_USE_SUDO=true is not supported on Windows."
     fi
     sudo -n true 2> /dev/null || die "NWB_BENCHMARKS_USE_SUDO=true but passwordless sudo is not available for $(id -un)."
     USE_SUDO=true
     ;;
-  false | no | 0) ;;
-  *) die "Unrecognized NWB_BENCHMARKS_USE_SUDO value '$NWB_BENCHMARKS_USE_SUDO' (expected auto, true, or false)." ;;
+  false) ;;
 esac
 echo "used_sudo=$USE_SUDO" >> "$GITHUB_OUTPUT"
 log "Run with sudo: $USE_SUDO"

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# One-time (or any-time) setup of a self-hosted runner. Everything it installs lives under
-# the runner's _work folder (see state_dir in common.sh); nothing is installed globally:
+# Installs what a self-hosted runner lacks to run the benchmarks. Everything it installs lives
+# under the runner's _work folder (see state_dir in common.sh); nothing is installed globally:
 #
 #   - Miniforge into <state>/miniforge3 when none is there yet (a conda elsewhere on the
 #     machine is ignored on purpose: its environments would live outside _work)
@@ -23,9 +23,22 @@
 # interface and disk space, together with the lines to add to the runner's workflow file.
 # Safe to re-run; it only installs what is missing.
 #
-# Used by .github/workflows/setup-runner.yml, not by the benchmarks action.
+# Used by the benchmarks action, as an early step of every job, and by
+# .github/workflows/setup-runner.yml, which a person starts by hand. BENCHMARK_JOB tells them
+# apart. In a benchmark job:
+#
+#   - only a missing conda or git fails the job; without a compiler or tshark it goes on
+#   - NWB_BENCHMARKS_USE_SUDO=false means sudo is never called
+#   - tshark is only installed when the job can capture with it, which takes root: the network
+#     tracking benchmarks are skipped without tshark, but fail when tshark cannot capture
+#   - the report goes to the job summary only when something was installed, otherwise only to
+#     the log, and commands for a person to run are left to the Set up runner workflow
 #
 # Inputs (environment variables):
+#   BENCHMARK_JOB       "true" when called from a benchmark job (default: false)
+#   NWB_BENCHMARKS_USE_SUDO  auto (default) | true | false; only read in a benchmark job
+#   CONDA_ROOT          conda installation to use instead of the Miniforge under _work (optional)
+#   TSHARK_PATH         explicit path to tshark (optional)
 #   INSTALL_CONDA       "true" (default) installs Miniforge under _work when it is not there yet
 #   INSTALL_TOOLCHAIN   "true" (default) installs git, and on Linux a C/C++ compiler, under _work
 #                       when the machine has none
@@ -40,6 +53,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 . "$SCRIPT_DIR/common.sh"
 
+BENCHMARK_JOB="$(normalize_bool "${BENCHMARK_JOB:-}" false)"
 INSTALL_CONDA="$(normalize_bool "${INSTALL_CONDA:-}" true)"
 INSTALL_TOOLCHAIN="$(normalize_bool "${INSTALL_TOOLCHAIN:-}" true)"
 INSTALL_TSHARK="$(normalize_bool "${INSTALL_TSHARK:-}" true)"
@@ -47,7 +61,7 @@ CAPTURE_WITHOUT_ROOT="$(normalize_bool "${CAPTURE_WITHOUT_ROOT:-}" false)"
 LABEL="${RUNNER_LABEL:-${RUNNER_NAME:-$(hostname)}}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 TEMP_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-USER_NAME="$(id -un)"
+USER_NAME="$(id -un 2> /dev/null || id -u)"
 STATE_DIR="$(state_dir)"
 mkdir -p "$STATE_DIR"
 
@@ -55,8 +69,29 @@ mkdir -p "$STATE_DIR"
 NOTES=()
 note() { NOTES+=("$*"); }
 
+# Set once anything was installed; an ordinary benchmark job leaves its summary alone.
+INSTALLED=false
+
+# Reports an optional requirement that could not be installed: Set up runner fails, a benchmark
+# job goes on without it.
+optional_failed() {
+  if [ "$BENCHMARK_JOB" = true ]; then warn "$*"; else die "$*"; fi
+}
+
+# For what run_benchmarks.sh warns about again later in a benchmark job.
+warn_in_setup() {
+  if [ "$BENCHMARK_JOB" = true ]; then log "$*"; else warn "$*"; fi
+}
+
+MAY_SUDO=true
+if [ "$BENCHMARK_JOB" = true ]; then
+  USE_SUDO="$(sudo_mode)"
+  if [ "$USE_SUDO" = false ]; then
+    MAY_SUDO=false
+  fi
+fi
 HAVE_SUDO=false
-if ! is_windows && sudo -n true 2> /dev/null; then
+if ! is_windows && [ "$MAY_SUDO" = true ] && sudo -n true 2> /dev/null; then
   HAVE_SUDO=true
 fi
 IS_ROOT=false
@@ -85,8 +120,11 @@ conda_root=""
 if other_conda="$(command -v conda 2> /dev/null)"; then
   log "Ignoring the conda on PATH ($other_conda): its environments would live outside _work."
 fi
-if conda_root="$(find_conda_root 2> /dev/null)"; then
+if conda_root="$(find_conda_root)"; then
   log "Found conda installation at $conda_root"
+elif [ -n "${CONDA_ROOT:-}" ]; then
+  # find_conda_root has said what is wrong with it.
+  exit 1
 elif [ "$INSTALL_CONDA" = true ]; then
   if is_windows; then
     die "No conda installation under $STATE_DIR/miniforge3. Automatic installation is not supported on Windows; install Miniforge (https://github.com/conda-forge/miniforge) there and re-run."
@@ -100,6 +138,7 @@ elif [ "$INSTALL_CONDA" = true ]; then
   bash "$TEMP_DIR/$installer" -b -u -p "$conda_root"
   rm -f "${TEMP_DIR:?}/${installer:?}"
   [ -f "$conda_root/etc/profile.d/conda.sh" ] || die "The Miniforge installer finished but $conda_root/etc/profile.d/conda.sh is missing."
+  INSTALLED=true
   note "Miniforge was installed into \`$conda_root\`; the benchmarks action finds it there by itself."
 else
   warn "No conda installation under $STATE_DIR/miniforge3 and install_conda is false."
@@ -156,18 +195,21 @@ working_cc() {
 }
 
 # Installs the given conda-forge packages into the toolchain prefix and links git and the
-# compiler drivers they provide into <state>/bin.
+# compiler drivers they provide into <state>/bin. Fails when conda does; the callers test for
+# that, which turns `set -e` off in here.
 install_toolchain() {
   local prefix bin candidate
   prefix="$(toolchain_prefix)"
   bin="$(toolchain_bin)"
   log "Installing from conda-forge into $prefix: $*"
-  if [ -d "$prefix/conda-meta" ]; then
-    conda install --yes --quiet --override-channels --channel conda-forge --prefix "$prefix" "$@"
+  if [ -f "$prefix/conda-meta/history" ]; then
+    conda install --yes --quiet --override-channels --channel conda-forge --prefix "$prefix" "$@" || return 1
   else
-    conda create --yes --quiet --override-channels --channel conda-forge --prefix "$prefix" "$@"
+    # conda refuses to go on with what an interrupted `conda create` left behind.
+    rm -rf "${prefix:?}" || return 1
+    conda create --yes --quiet --override-channels --channel conda-forge --prefix "$prefix" "$@" || return 1
   fi
-  mkdir -p "$bin"
+  mkdir -p "$bin" || return 1
   if [ -x "$prefix/bin/git" ]; then
     ln -sf "$prefix/bin/git" "$bin/git"
   fi
@@ -181,11 +223,12 @@ install_toolchain() {
     ln -sf "$candidate" "$bin/c++"
     ln -sf "$candidate" "$bin/g++"
   done
+  INSTALLED=true
   note "Installed from conda-forge into \`$prefix\`: $*. The benchmarks action puts them on PATH by itself."
 }
 
 group_start "git and a C compiler"
-# Programs installed by an earlier run of this workflow count as present.
+# Programs installed by an earlier run of this script count as present.
 use_toolchain
 TOOLCHAIN_PACKAGES=()
 if ! is_windows && ! working_git > /dev/null; then
@@ -200,7 +243,12 @@ if [ "${#TOOLCHAIN_PACKAGES[@]}" -gt 0 ]; then
   elif [ -z "$conda_root" ]; then
     warn "Cannot install ${TOOLCHAIN_PACKAGES[*]} without a conda installation."
   else
-    install_toolchain "${TOOLCHAIN_PACKAGES[@]}"
+    if ! install_toolchain "${TOOLCHAIN_PACKAGES[@]}"; then
+      [ "$BENCHMARK_JOB" = true ] || die "Could not install ${TOOLCHAIN_PACKAGES[*]} from conda-forge; see the output above."
+      log "Could not install ${TOOLCHAIN_PACKAGES[*]} from conda-forge."
+      # The job needs git but not the compiler, which is most of the download: try git alone.
+      working_git > /dev/null || install_toolchain git || true
+    fi
     use_toolchain
   fi
 fi
@@ -210,6 +258,8 @@ if git_bin="$(working_git)"; then
   log "$GIT_STATUS"
 elif is_windows; then
   die "git was not found. Install Git for Windows (https://gitforwindows.org), which also provides the bash the jobs run in, and re-run this workflow."
+elif [ "$BENCHMARK_JOB" = true ]; then
+  die "git was not found and could not be installed under _work; see the messages above. The job needs it to clone nwb-benchmarks."
 else
   die "git was not found and could not be installed under _work; see the messages above. Run this workflow again with install_conda and install_toolchain ticked."
 fi
@@ -229,30 +279,46 @@ log "C compiler: $CC_STATUS"
 group_end
 
 # --- tshark -------------------------------------------------------------------------
+# Copies Wireshark.app under _work. Reports a failure itself, with optional_failed; the caller
+# tests for it, which turns `set -e` off in here.
 install_wireshark_app_macos() {
   local arch url dmg mount_point tools_dir
   case "$(uname -m)" in
     arm64) arch="Arm" ;;
     x86_64) arch="Intel" ;;
-    *) die "Unsupported macOS architecture $(uname -m)." ;;
+    *)
+      optional_failed "Unsupported macOS architecture $(uname -m)."
+      return 1
+      ;;
   esac
   url="${WIRESHARK_DMG_URL:-https://2.na.dl.wireshark.org/osx/Wireshark%20Latest%20${arch}%2064.dmg}"
   dmg="$TEMP_DIR/wireshark.dmg"
   tools_dir="$STATE_DIR/tools"
   log "Downloading Wireshark from $url"
   if ! curl -fsSL -o "$dmg" "$url"; then
-    die "Could not download Wireshark from $url. Take the current macOS ${arch} disk image link from https://www.wireshark.org/download.html and re-run with wireshark_dmg_url set to it."
+    optional_failed "Could not download Wireshark from $url. Take the current macOS ${arch} disk image link from https://www.wireshark.org/download.html and run the Set up runner workflow with wireshark_dmg_url set to it."
+    return 1
   fi
-  mount_point="$(mktemp -d "$TEMP_DIR/wireshark-dmg.XXXXXX")"
-  hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg" > /dev/null
-  mkdir -p "$tools_dir"
-  rm -rf "${tools_dir:?}/Wireshark.app"
-  cp -R "$mount_point/Wireshark.app" "$tools_dir/Wireshark.app"
+  if ! mount_point="$(mktemp -d "$TEMP_DIR/wireshark-dmg.XXXXXX")" ||
+    ! hdiutil attach -nobrowse -readonly -mountpoint "$mount_point" "$dmg" > /dev/null; then
+    optional_failed "Could not open the Wireshark disk image from $url; see the output above."
+    return 1
+  fi
+  # Copied under another name first: half a copy would pass for an installed Wireshark later on.
+  if ! mkdir -p "$tools_dir" || ! rm -rf "${tools_dir:?}/Wireshark.app" "${tools_dir:?}/Wireshark.part" ||
+    ! cp -R "$mount_point/Wireshark.app" "$tools_dir/Wireshark.part" ||
+    ! mv "$tools_dir/Wireshark.part" "$tools_dir/Wireshark.app"; then
+    rm -rf "${tools_dir:?}/Wireshark.part"
+    hdiutil detach "$mount_point" > /dev/null || true
+    optional_failed "Could not copy Wireshark.app to $tools_dir; see the output above."
+    return 1
+  fi
   hdiutil detach "$mount_point" > /dev/null || true
   rm -f "${dmg:?}"
   # Files copied from a downloaded image carry the quarantine attribute; Wireshark is signed
   # and notarized, but clearing it avoids any Gatekeeper prompt for the command-line tools.
   xattr -dr com.apple.quarantine "$tools_dir/Wireshark.app" 2> /dev/null || true
+  INSTALLED=true
   note "Wireshark.app was copied to \`$tools_dir\`; the benchmarks action uses its tshark by itself."
 }
 
@@ -282,7 +348,7 @@ install_tshark_linux() {
   log "Installing tshark with the distribution's package manager: $cmd"
   case "$cmd" in
     apt-get*)
-      as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq || warn "apt-get update failed; trying the install anyway."
+      as_root env DEBIAN_FRONTEND=noninteractive apt-get update -qq || warn_in_setup "apt-get update failed; trying the install anyway."
       cmd="DEBIAN_FRONTEND=noninteractive $cmd"
       ;;
   esac
@@ -292,9 +358,12 @@ install_tshark_linux() {
 group_start "tshark"
 tshark_bin="$(find_tshark || true)"
 if [ -z "$tshark_bin" ] && [ "$INSTALL_TSHARK" = true ]; then
-  if is_macos; then
-    install_wireshark_app_macos
-    tshark_bin="$(find_tshark || true)"
+  if [ "$BENCHMARK_JOB" = true ] && [ "$HAVE_ROOT" != true ]; then
+    log "Not installing tshark: without root this job could not capture with it, and the network tracking benchmarks would fail instead of being skipped."
+  elif is_macos; then
+    if install_wireshark_app_macos; then
+      tshark_bin="$(find_tshark || true)"
+    fi
   elif is_windows; then
     note "tshark is not installed. Install Wireshark (https://www.wireshark.org/download.html) and add \`tshark_path: C:\\\\Program Files\\\\Wireshark\\\\tshark.exe\` to the runner's workflow file."
   elif ! install_cmd="$(linux_tshark_install_command)"; then
@@ -303,6 +372,7 @@ if [ -z "$tshark_bin" ] && [ "$INSTALL_TSHARK" = true ]; then
     if install_tshark_linux "$install_cmd"; then
       tshark_bin="$(find_tshark || true)"
       if [ -n "$tshark_bin" ]; then
+        INSTALLED=true
         note "tshark was installed with the distribution's package manager."
       else
         warn "The tshark package was installed but tshark is still not on PATH; set the 'tshark_path' input in the runner's workflow file."
@@ -318,7 +388,10 @@ fi
 
 TSHARK_STATUS="not found"
 if [ -n "$tshark_bin" ]; then
-  TSHARK_STATUS="$("$tshark_bin" --version 2> /dev/null | head -n 1) at \`$tshark_bin\`"
+  # `|| true`: neither a tshark_path that does not exist nor a tshark that is still writing when
+  # head has its line may abort the script under `set -o pipefail`.
+  tshark_version="$("$tshark_bin" --version 2> /dev/null | head -n 1 || true)"
+  TSHARK_STATUS="${tshark_version:-not working} at \`$tshark_bin\`"
   log "$TSHARK_STATUS"
   if [ -n "${TSHARK_PATH:-}" ]; then
     :
@@ -326,7 +399,7 @@ if [ -n "$tshark_bin" ]; then
     note "Add \`tshark_path: $tshark_bin\` to the runner's workflow file."
   fi
 else
-  warn "tshark was not found; the network tracking benchmarks will be skipped until it is installed."
+  warn_in_setup "tshark was not found; the network tracking benchmarks will be skipped until it is installed."
 fi
 group_end
 
@@ -335,8 +408,13 @@ if is_windows; then
   SUDO_STATUS="not applicable on Windows"
 elif [ "$IS_ROOT" = true ]; then
   SUDO_STATUS="the runner runs as root, so sudo is not needed"
+elif [ "$MAY_SUDO" != true ]; then
+  SUDO_STATUS="not used (use_sudo is false)"
 elif [ "$HAVE_SUDO" = true ]; then
   SUDO_STATUS="passwordless sudo works for $USER_NAME"
+elif [ "$BENCHMARK_JOB" = true ]; then
+  SUDO_STATUS="not available for $USER_NAME"
+  note "Passwordless sudo is not available for $USER_NAME, so the network tracking benchmarks will be skipped or fail. The Set up runner workflow prints the commands that need a person at the machine; see Without passwordless sudo in the README for the alternatives."
 elif [ "$CAPTURE_WITHOUT_ROOT" = true ] && ! is_macos; then
   SUDO_STATUS="not available for $USER_NAME (not needed once capture without root is set up)"
 else
@@ -397,10 +475,13 @@ else
 fi
 
 # --- disk ---------------------------------------------------------------------------
-DISK_STATUS="$(df -h "$STATE_DIR" | awk 'NR == 2 { print $4 " free on " $1 }')"
+DISK_STATUS="$(df -h "$STATE_DIR" | awk 'NR == 2 { print $4 " free on " $1 }' || true)"
 log "Disk: $DISK_STATUS"
 
 # --- summary ------------------------------------------------------------------------
+if [ "$BENCHMARK_JOB" = true ] && [ "$INSTALLED" != true ]; then
+  SUMMARY=/dev/null
+fi
 {
   echo "### Requirements on runner \`$LABEL\`"
   echo ""

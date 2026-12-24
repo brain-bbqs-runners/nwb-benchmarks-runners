@@ -14,8 +14,7 @@ Each contributor registers one or more of their own machines as self-hosted runn
 - [Adding a runner](#adding-a-runner)
   - [1. Register the self-hosted runner](#1-register-the-self-hosted-runner)
   - [2. Grant the runner's user passwordless `sudo`](#2-grant-the-runners-user-passwordless-sudo)
-  - [3. Set up the machine with the Set up runner workflow](#3-set-up-the-machine-with-the-set-up-runner-workflow)
-  - [4. Add the per-runner workflow](#4-add-the-per-runner-workflow)
+  - [3. Add the per-runner workflow](#3-add-the-per-runner-workflow)
   - [Workflow inputs](#workflow-inputs)
 - [Other setups (optional)](#other-setups-optional)
   - [Without passwordless `sudo`](#without-passwordless-sudo)
@@ -27,12 +26,13 @@ A runner is described by **one workflow file** `.github/workflows/runner-<label>
 
 Every job on a self-hosted runner:
 
-1. Clones `nwb-benchmarks` at the requested ref.
-2. Creates a **fresh** conda environment from `environments/nwb_benchmarks.yaml`. Fresh on purpose: the benchmarks track performance against current dependency versions, and the environment id stored with each result is derived from the installed packages.
-3. Runs `nwb_benchmarks run --random` from the clone under `sudo -E`, because the network tracking benchmarks need root. Each run starts benchmarks chosen at random, one after another, for 40 minutes (`random_minutes`), so the suite is sampled over many short runs rather than run in one long one, and a run that is cut short loses at most the benchmark in progress. A benchmark that produces no results is reported and the next one starts. Only this command runs as root, and the console output is saved as a job artifact.
-4. Moves the new files from `~/.nwb_benchmarks/{results,machines,environments}` into `~/.nwb_benchmarks/runner/pending/`.
-5. Reads the results repository, without a token, and moves the pending files it already has to `~/.nwb_benchmarks/runner/uploaded/`. The other pending files, this run's and any whose earlier upload failed, are saved as a workflow artifact for the upload job.
-6. Removes the clone and the conda environment, and gives the files written under `sudo` back to the runner's user.
+1. Installs what the machine lacks of Miniforge, git, a C and C++ compiler (Linux), and `tshark` ([details](docs/development.md#what-every-job-installs-when-it-is-missing)). Usually only the first job on a machine has anything to install.
+2. Clones `nwb-benchmarks` at the requested ref.
+3. Creates a **fresh** conda environment from `environments/nwb_benchmarks.yaml`. Fresh on purpose: the benchmarks track performance against current dependency versions, and the environment id stored with each result is derived from the installed packages.
+4. Runs `nwb_benchmarks run --random` from the clone under `sudo -E`, because the network tracking benchmarks need root. Each run starts benchmarks chosen at random, one after another, for 40 minutes (`random_minutes`), so the suite is sampled over many short runs rather than run in one long one, and a run that is cut short loses at most the benchmark in progress. A benchmark that produces no results is reported and the next one starts. Besides this command, only installing `tshark` on Linux (step 1) and cleaning up the files it wrote (step 7) use `sudo`. The console output is saved as a job artifact.
+5. Moves the new files from `~/.nwb_benchmarks/{results,machines,environments}` into `~/.nwb_benchmarks/runner/pending/`.
+6. Reads the results repository, without a token, and moves the pending files it already has to `~/.nwb_benchmarks/runner/uploaded/`. The other pending files, this run's and any whose earlier upload failed, are saved as a workflow artifact for the upload job.
+7. Removes the clone and the conda environment, and gives the files written under `sudo` back to the runner's user.
 
 The upload job, on a GitHub-hosted runner, then downloads that artifact, clones the results repository, copies in every file that is not already there, commits, and pushes with the [upload token](docs/development.md#the-upload-token) (retrying if another runner pushed first).
 If the upload fails, the files stay pending on the machine and go with its next run.
@@ -41,7 +41,8 @@ If the upload fails, the files stay pending on the machine and go with its next 
 
 These steps assume a macOS or Linux machine whose runner account can use `sudo` without a password.
 On a Windows device, use the Windows Subsystem for Linux (WSL).
-Nothing else has to be installed on the machine beforehand, because the **Set up runner** workflow in step 3 installs everything the jobs need under the runner's `_work` folder.
+Nothing else has to be installed on the machine beforehand, because the first benchmark job installs what is missing under the runner's `_work` folder.
+The exception is `tshark` on Linux, which comes from the distribution's package manager.
 Machines without passwordless `sudo`, and native Windows, are covered under [Other setups](#other-setups-optional).
 
 ### 1. Register the self-hosted runner
@@ -72,7 +73,8 @@ Try the runner once in the foreground with `./run.sh` (it should print `Listenin
 ### 2. Grant the runner's user passwordless `sudo`
 
 The network tracking benchmarks capture packets with `tshark`, which needs root; on macOS, mapping the packets to processes needs root too.
-The action runs only the `nwb_benchmarks run` command under `sudo -E` and gives the files it wrote back to the runner's user afterwards; conda setup, upload, and cleanup stay unprivileged.
+The action runs the `nwb_benchmarks run` command under `sudo -E` and gives the files it wrote back to the runner's user afterwards.
+On Linux it also installs `tshark` with `sudo` when it is missing; everything else stays unprivileged.
 
 Grant it with a `sudoers` drop-in:
 
@@ -89,15 +91,7 @@ Other details:
 - The rule grants full root to that account, so prefer a dedicated user or a dedicated machine.
 - Narrowing it to one command is not useful as the action is written; `sudo` sees `/usr/bin/env`, which it uses to pass `PATH` and `HOME` through, so the rule would have to allow `env` anyway.
 
-### 3. Set up the machine with the Set up runner workflow
-
-Run **Actions → Set up runner → Run workflow** with the runner's label.
-It installs whatever the machine lacks of Miniforge, git, a C and C++ compiler (Linux), and `tshark`.
-Everything goes under `<runner>/_work/_nwb_benchmarks`, except `tshark` on Linux, which comes from the distribution's package manager through the `sudo` from step 2.
-It reports what it found, `sudo`, the default network interface, and disk space; builds the benchmark conda environment once to prove the toolchain works; and ends with any lines to add to the runner's workflow file.
-Re-run it any time to repair a machine; it only installs what is missing.
-
-### 4. Add the per-runner workflow
+### 3. Add the per-runner workflow
 
 Copy `templates/runner-workflow.yml` to `.github/workflows/runner-<label>.yml` and:
 
@@ -140,7 +134,7 @@ The manual trigger form of each per-runner workflow exposes `benchmark_pattern`,
 
 Only the network tracking benchmarks need root; the timing benchmarks run either way.
 When the runner's user cannot have passwordless `sudo`, pick one of these.
-The **Set up runner** summary then prints the exact commands that still need a person at the machine.
+The summary of the [Set up runner workflow](docs/development.md#the-set-up-runner-workflow) prints the exact commands that still need a person at the machine.
 
 **Run the whole runner as root (Linux).** GitHub's `config.sh` refuses to run as root unless you opt in:
 
@@ -153,11 +147,11 @@ sudo ./svc.sh start
 Every step of the benchmark job then runs as root.
 
 Other details:
-- Set `use_sudo: false` so the action does not wrap the command a second time; the Set up runner workflow, run on that runner, installs everything under `_work` as before.
+- Set `use_sudo: false` so the action does not wrap the command a second time; the jobs still install what is missing, `tshark` included.
 - On macOS `svc.sh` installs a per-user LaunchAgent, so a root runner is not supported by the installer; use passwordless `sudo` there.
 
 **Capture without root (Linux).** Give the capture helper the capabilities it needs and let the runner's user use it.
-The **Set up runner** workflow does this when run with `capture_without_root` ticked while the runner's user still has passwordless `sudo`: grant it as in step 2 for that one run, then remove the `sudoers` line.
+The [Set up runner workflow](docs/development.md#the-set-up-runner-workflow) does this when run with `capture_without_root` ticked while the runner's user still has passwordless `sudo`: grant it as in step 2 for that one run, then remove the `sudoers` line.
 
 By hand it is:
 
@@ -170,11 +164,11 @@ Log the user out and in again (or restart the runner service) for the group to a
 On Linux `psutil.net_connections()` works without root for the processes the user can inspect, which includes the benchmark process itself.
 On macOS, Wireshark's ChmodBPF and the `access_bpf` group cover packet capture but `psutil.net_connections()` still needs root, so this option does not apply there.
 
-**Skip the network tracking benchmarks.** Set `use_sudo: false` without any of the above.
+**Skip the network tracking benchmarks.** Set `use_sudo: false` without any of the above; the jobs then do not install `tshark`.
 The timing benchmarks run normally; the network tracking benchmarks are skipped when `tshark` is missing and fail when it is present but cannot capture.
 
 ### Native Windows
 
 Native Windows is best effort.
-It needs Git for Windows, whose `bash` the jobs run in, and a Miniforge installed by hand under `<runner>\_work\_nwb_benchmarks\miniforge3` (or named with `conda_root`), since the **Set up runner** workflow cannot install one there.
+It needs Git for Windows, whose `bash` the jobs run in, and a Miniforge installed by hand under `<runner>\_work\_nwb_benchmarks\miniforge3` (or named with `conda_root`), since it is not installed automatically there.
 `tshark` and the network tracking benchmarks cannot be enabled in this case.

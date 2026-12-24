@@ -32,7 +32,7 @@ ENVIRONMENT_FILE="$CLONE_DIR/environments/nwb_benchmarks.yaml"
 [ -f "$ENVIRONMENT_FILE" ] || die "Environment file not found: $ENVIRONMENT_FILE"
 
 if ! CONDA_ROOT="$(find_conda_root)"; then
-  die "No conda installation under $(state_dir)/miniforge3. Run the 'Set up runner' workflow for this runner to install Miniforge there, or set the 'conda_root' input in this runner's workflow file to use an installation elsewhere."
+  die "No conda installation under $(state_dir)/miniforge3. Run setup_requirements.sh first to install Miniforge there (the 'Set up runner' workflow does when install_conda is ticked), or set the 'conda_root' input in this runner's workflow file to use an installation elsewhere."
 fi
 export CONDA_ROOT
 log "conda installation: $CONDA_ROOT"
