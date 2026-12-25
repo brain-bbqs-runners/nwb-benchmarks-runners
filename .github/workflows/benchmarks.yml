@@ -73,7 +73,7 @@ on:
 
       # --- Machine configuration (all optional) -----------------------------------------
       conda_root:
-        description: Explicit conda installation to use (the directory containing etc/profile.d/conda.sh). Leave empty to use the Miniforge under the runner's _work folder installed by the Set up runner workflow; a conda on PATH is never used.
+        description: Explicit conda installation to use (the directory containing etc/profile.d/conda.sh). Leave empty to use the Miniforge under the runner's _work folder, which is installed when it is not there yet; a conda on PATH is never used.
         required: false
         type: string
         default: ""

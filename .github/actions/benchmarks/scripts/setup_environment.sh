@@ -32,7 +32,7 @@ ENVIRONMENT_FILE="$CLONE_DIR/environments/nwb_benchmarks.yaml"
 [ -f "$ENVIRONMENT_FILE" ] || die "Environment file not found: $ENVIRONMENT_FILE"
 
 if ! CONDA_ROOT="$(find_conda_root)"; then
-  die "No conda installation under $(state_dir)/miniforge3. Run the 'Set up runner' workflow for this runner to install Miniforge there, or set the 'conda_root' input in this runner's workflow file to use an installation elsewhere."
+  die "No conda installation under $(state_dir)/miniforge3. Run setup_requirements.sh first to install Miniforge there (the 'Set up runner' workflow does when install_conda is ticked), or set the 'conda_root' input in this runner's workflow file to use an installation elsewhere."
 fi
 export CONDA_ROOT
 log "conda installation: $CONDA_ROOT"
@@ -89,8 +89,8 @@ if [ -n "${TSHARK_PATH:-}" ]; then
   if [ ! -x "$TSHARK_PATH" ]; then
     warn "TSHARK_PATH='$TSHARK_PATH' is not an executable file; network tracking benchmarks will fail."
   fi
-elif ! command -v tshark > /dev/null 2>&1; then
-  warn "tshark was not found on PATH, so the network tracking benchmarks will be skipped. Install Wireshark/tshark on this machine or set the 'tshark_path' input in this runner's workflow file."
+elif ! find_tshark > /dev/null; then
+  warn "tshark was not found, so the network tracking benchmarks will be skipped. Install Wireshark/tshark on this machine or set the 'tshark_path' input in this runner's workflow file."
 fi
 
 {

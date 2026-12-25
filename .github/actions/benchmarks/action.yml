@@ -63,7 +63,7 @@ inputs:
 
   # --- Machine configuration (all optional) -------------------------------------------
   conda-root:
-    description: Explicit conda installation to use (the directory containing etc/profile.d/conda.sh). Leave empty to use the Miniforge under the runner's _work folder installed by the Set up runner workflow; a conda on PATH is never used.
+    description: Explicit conda installation to use (the directory containing etc/profile.d/conda.sh). Leave empty to use the Miniforge under the runner's _work folder, which is installed when it is not there yet; a conda on PATH is never used.
     required: false
     default: ""
   conda-env-name:
@@ -116,9 +116,10 @@ outputs:
 runs:
   using: composite
   steps:
-    # Everything the job writes (results, caches, conda) stays under the runner's _work folder:
-    # this points HOME for the remaining steps at <runner>/_work/_nwb_benchmarks/home, and puts
-    # the git and compiler that Set up runner installed there (when the machine had none) on PATH.
+    # What the job writes (results, caches, conda) stays under the runner's _work folder, except
+    # tshark on Linux, which comes from the distribution's package manager: this points HOME for
+    # the remaining steps at <runner>/_work/_nwb_benchmarks/home, and puts the git and compiler
+    # that an earlier job installed there (when the machine had none) on PATH.
     - name: Keep all state under the runner's _work folder
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/scripts/localize.sh"
@@ -155,6 +156,14 @@ runs:
         echo "Workspace:     $GITHUB_WORKSPACE"
         echo "Disk:"
         df -h "$GITHUB_WORKSPACE" || true
+
+    # Installs what the machine lacks of Miniforge, git, a C/C++ compiler (Linux) and tshark.
+    # When nothing is missing it only looks. Before the clone, because that needs git.
+    - name: Install missing requirements
+      shell: bash
+      env:
+        BENCHMARK_JOB: "true"
+      run: bash "$GITHUB_ACTION_PATH/scripts/setup_requirements.sh"
 
     - name: Clone nwb-benchmarks
       shell: bash

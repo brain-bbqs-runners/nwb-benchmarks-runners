@@ -1,5 +1,7 @@
-# One-time (or any-time) setup of a self-hosted runner. Register the runner first
-# (README step 1), then run this from the Actions tab with the runner's label. It
+# Optional, started by hand: checks, prepares or repairs one self-hosted runner. The benchmark
+# jobs install what is missing by themselves, with the same script; docs/development.md says
+# when this workflow is still useful. Register the runner first (README step 1), then run this
+# from the Actions tab with the runner's label. It
 #
 #   - installs, under <runner>/_work/_nwb_benchmarks and without sudo, whatever the machine
 #     lacks of: Miniforge, git, a C and C++ compiler (Linux), and Wireshark.app for tshark
