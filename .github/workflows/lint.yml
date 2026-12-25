@@ -1,5 +1,6 @@
-# Static checks for this repository's workflows and scripts. Runs on GitHub-hosted
-# runners only; the self-hosted runners are never exposed to pull requests.
+# Static checks for this repository's workflows and scripts, and a run of the script that every
+# benchmark job depends on. Runs on GitHub-hosted runners only; the self-hosted runners are never
+# exposed to pull requests.
 name: Lint
 
 on:
@@ -58,3 +59,58 @@ jobs:
           sed -e 's/RUNNER_LABEL/example-runner/g' \
             templates/runner-workflow.yml > "$RUNNER_TEMP/template-check/.github/workflows/runner-example-runner.yml"
           cd "$RUNNER_TEMP/template-check" && git init --quiet && actionlint -color
+
+  # Runs setup_requirements.sh as a benchmark job does. Without sudo it neither calls a package
+  # manager nor downloads Wireshark, so only Miniforge is installed here.
+  requirements:
+    name: setup_requirements.sh (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      BENCHMARK_JOB: "true"
+      NWB_BENCHMARKS_USE_SUDO: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      # /bin/bash is the stock bash 3.2 on macOS, whichever bash is first on PATH.
+      - name: Keep all state under the runner's _work folder
+        run: |
+          /bin/bash --version
+          /bin/bash .github/actions/benchmarks/scripts/localize.sh
+
+      - name: Install what is missing
+        run: |
+          /bin/bash .github/actions/benchmarks/scripts/setup_requirements.sh
+          test -f "$NWB_BENCHMARKS_STATE_DIR/miniforge3/etc/profile.d/conda.sh"
+          test -s "$GITHUB_STEP_SUMMARY"
+
+      - name: Install nothing the second time
+        run: |
+          /bin/bash .github/actions/benchmarks/scripts/setup_requirements.sh
+          test ! -s "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop on a wrong setting
+        run: |
+          # The output is only shown when the check fails: its ::error:: lines would otherwise be
+          # reported as errors of this job.
+          stops_with() {
+            local message="$1" output="$RUNNER_TEMP/setup-output.txt"
+            shift
+            if env "$@" /bin/bash .github/actions/benchmarks/scripts/setup_requirements.sh > "$output" 2>&1 ||
+              ! grep -qF -- "$message" "$output"; then
+              cat "$output"
+              echo "Expected setup_requirements.sh to stop with '$message' for $*."
+              return 1
+            fi
+          }
+          stops_with "CONDA_ROOT is set to '/nonexistent'" CONDA_ROOT=/nonexistent
+          stops_with "Unrecognized NWB_BENCHMARKS_USE_SUDO value 'maybe'" NWB_BENCHMARKS_USE_SUDO=maybe
