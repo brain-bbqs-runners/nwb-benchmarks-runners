@@ -89,8 +89,8 @@ if [ -n "${TSHARK_PATH:-}" ]; then
   if [ ! -x "$TSHARK_PATH" ]; then
     warn "TSHARK_PATH='$TSHARK_PATH' is not an executable file; network tracking benchmarks will fail."
   fi
-elif ! command -v tshark > /dev/null 2>&1; then
-  warn "tshark was not found on PATH, so the network tracking benchmarks will be skipped. Install Wireshark/tshark on this machine or set the 'tshark_path' input in this runner's workflow file."
+elif ! find_tshark > /dev/null; then
+  warn "tshark was not found, so the network tracking benchmarks will be skipped. Install Wireshark/tshark on this machine or set the 'tshark_path' input in this runner's workflow file."
 fi
 
 {

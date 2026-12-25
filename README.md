@@ -29,7 +29,7 @@ Every job on a self-hosted runner:
 1. Installs what the machine lacks of Miniforge, git, a C and C++ compiler (Linux), and `tshark` ([details](docs/development.md#what-every-job-installs-when-it-is-missing)). Usually only the first job on a machine has anything to install.
 2. Clones `nwb-benchmarks` at the requested ref.
 3. Creates a **fresh** conda environment from `environments/nwb_benchmarks.yaml`. Fresh on purpose: the benchmarks track performance against current dependency versions, and the environment id stored with each result is derived from the installed packages.
-4. Runs `nwb_benchmarks run --random` from the clone under `sudo -E`, because the network tracking benchmarks need root. Each run starts benchmarks chosen at random, one after another, for 40 minutes (`random_minutes`), so the suite is sampled over many short runs rather than run in one long one, and a run that is cut short loses at most the benchmark in progress. A benchmark that produces no results is reported and the next one starts. Besides this command, only installing `tshark` on Linux (step 1) and cleaning up the files it wrote (step 7) use `sudo`. The console output is saved as a job artifact.
+4. Runs `nwb_benchmarks run --random` from the clone under `sudo -E`, because the network tracking benchmarks need root. Each run starts benchmarks chosen at random, one after another, for 40 minutes (`random_minutes`), so the suite is sampled over many short runs rather than run in one long one, and a run that is cut short loses at most the benchmark in progress. A benchmark that produces no results is reported and the next one starts. Apart from this command, `sudo` is only used to install `tshark` on Linux (step 1) and to remove the files this command wrote or give them back to the runner's user. The console output is saved as a job artifact.
 5. Moves the new files from `~/.nwb_benchmarks/{results,machines,environments}` into `~/.nwb_benchmarks/runner/pending/`.
 6. Reads the results repository, without a token, and moves the pending files it already has to `~/.nwb_benchmarks/runner/uploaded/`. The other pending files, this run's and any whose earlier upload failed, are saved as a workflow artifact for the upload job.
 7. Removes the clone and the conda environment, and gives the files written under `sudo` back to the runner's user.
@@ -74,7 +74,7 @@ Try the runner once in the foreground with `./run.sh` (it should print `Listenin
 
 The network tracking benchmarks capture packets with `tshark`, which needs root; on macOS, mapping the packets to processes needs root too.
 The action runs the `nwb_benchmarks run` command under `sudo -E` and gives the files it wrote back to the runner's user afterwards.
-On Linux it also installs `tshark` with `sudo` when it is missing; everything else stays unprivileged.
+On Linux it also installs `tshark` with `sudo` when it is missing; apart from that and the cleanup after the run, everything stays unprivileged.
 
 Grant it with a `sudoers` drop-in:
 
@@ -153,7 +153,7 @@ Other details:
 **Capture without root (Linux).** Give the capture helper the capabilities it needs and let the runner's user use it.
 The [Set up runner workflow](docs/development.md#the-set-up-runner-workflow) does this when run with `capture_without_root` ticked while the runner's user still has passwordless `sudo`: grant it as in step 2 for that one run, then remove the `sudoers` line.
 
-By hand it is:
+By hand it is, once `tshark` is installed from the distribution's package manager (with `use_sudo: false` the jobs do not install it):
 
 ```
 sudo setcap cap_net_raw,cap_net_admin+eip "$(command -v dumpcap)"

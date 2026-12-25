@@ -116,9 +116,10 @@ outputs:
 runs:
   using: composite
   steps:
-    # Everything the job writes (results, caches, conda) stays under the runner's _work folder:
-    # this points HOME for the remaining steps at <runner>/_work/_nwb_benchmarks/home, and puts
-    # the git and compiler that an earlier job installed there (when the machine had none) on PATH.
+    # What the job writes (results, caches, conda) stays under the runner's _work folder, except
+    # tshark on Linux, which comes from the distribution's package manager: this points HOME for
+    # the remaining steps at <runner>/_work/_nwb_benchmarks/home, and puts the git and compiler
+    # that an earlier job installed there (when the machine had none) on PATH.
     - name: Keep all state under the runner's _work folder
       shell: bash
       run: bash "$GITHUB_ACTION_PATH/scripts/localize.sh"

@@ -51,9 +51,11 @@ normalize_bool() {
 sudo_mode() {
   case "$(printf '%s' "${NWB_BENCHMARKS_USE_SUDO:-auto}" | tr '[:upper:]' '[:lower:]')" in
     auto) printf 'auto\n' ;;
-    true | yes | 1) printf 'true\n' ;;
-    false | no | 0) printf 'false\n' ;;
-    *) die "Unrecognized NWB_BENCHMARKS_USE_SUDO value '$NWB_BENCHMARKS_USE_SUDO' (expected auto, true, or false)." ;;
+    *)
+      # In a subshell, so that the message names the setting when normalize_bool gives up.
+      (normalize_bool "$NWB_BENCHMARKS_USE_SUDO" 2> /dev/null) ||
+        die "Unrecognized NWB_BENCHMARKS_USE_SUDO value '$NWB_BENCHMARKS_USE_SUDO' (expected auto, true, or false)."
+      ;;
   esac
 }
 

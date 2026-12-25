@@ -2,7 +2,7 @@
 
 ## Where a job writes on the runner machine
 
-Everything a job writes stays inside the runner's `_work` folder.
+Everything a job writes stays inside the runner's `_work` folder, except `tshark` on Linux, which comes from the distribution's package manager ([details](#what-every-job-installs-when-it-is-missing)).
 The first step of every job points `HOME` at `<runner>/_work/_nwb_benchmarks/home`, so the suite's `~/.nwb_benchmarks`, its download cache, `~/.asv-machine.json`, and conda's own files all land there; the conda installation, the git and compiler installed when the machine had none, and (on macOS) the Wireshark copy live next to it.
 The runner user's real home directory is never touched.
 
@@ -46,7 +46,7 @@ No runner needs it, but it is useful:
 - to let a Linux runner capture packets without root (`capture_without_root`, see [Without passwordless `sudo`](../README.md#without-passwordless-sudo)).
 - to take Wireshark for macOS from another address when the default download fails (`wireshark_dmg_url`).
 
-Unlike a benchmark job, it also installs `tshark` on a Mac whose runner cannot use `sudo`.
+Unlike a benchmark job, it also installs `tshark` on a Mac whose runner cannot use `sudo`, where the network tracking benchmarks then fail instead of being skipped: untick `install_tshark` there unless you are about to grant `sudo`.
 
 ## Reusable workflow and composite actions
 

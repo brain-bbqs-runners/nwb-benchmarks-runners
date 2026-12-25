@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Installs what a self-hosted runner lacks to run the benchmarks. Everything it installs lives
-# under the runner's _work folder (see state_dir in common.sh); nothing is installed globally:
+# under the runner's _work folder (see state_dir in common.sh), apart from what needs root (below):
 #
 #   - Miniforge into <state>/miniforge3 when none is there yet (a conda elsewhere on the
 #     machine is ignored on purpose: its environments would live outside _work)
@@ -27,7 +27,8 @@
 # .github/workflows/setup-runner.yml, which a person starts by hand. BENCHMARK_JOB tells them
 # apart. In a benchmark job:
 #
-#   - only a missing conda or git fails the job; without a compiler or tshark it goes on
+#   - only a missing conda or git, or NWB_BENCHMARKS_USE_SUDO=true without passwordless sudo,
+#     fails the job; without a compiler or tshark it goes on
 #   - NWB_BENCHMARKS_USE_SUDO=false means sudo is never called
 #   - tshark is only installed when the job can capture with it, which takes root: the network
 #     tracking benchmarks are skipped without tshark, but fail when tshark cannot capture
@@ -39,6 +40,7 @@
 #   NWB_BENCHMARKS_USE_SUDO  auto (default) | true | false; only read in a benchmark job
 #   CONDA_ROOT          conda installation to use instead of the Miniforge under _work (optional)
 #   TSHARK_PATH         explicit path to tshark (optional)
+#   NWB_BENCHMARKS_NETWORK_INTERFACE  interface the job is set to monitor (optional)
 #   INSTALL_CONDA       "true" (default) installs Miniforge under _work when it is not there yet
 #   INSTALL_TOOLCHAIN   "true" (default) installs git, and on Linux a C/C++ compiler, under _work
 #                       when the machine has none
@@ -61,7 +63,7 @@ CAPTURE_WITHOUT_ROOT="$(normalize_bool "${CAPTURE_WITHOUT_ROOT:-}" false)"
 LABEL="${RUNNER_LABEL:-${RUNNER_NAME:-$(hostname)}}"
 SUMMARY="${GITHUB_STEP_SUMMARY:-/dev/null}"
 TEMP_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}"
-USER_NAME="$(id -un 2> /dev/null || id -u)"
+USER_NAME="$(id -un 2> /dev/null || true)"
 STATE_DIR="$(state_dir)"
 mkdir -p "$STATE_DIR"
 
@@ -78,21 +80,33 @@ optional_failed() {
   if [ "$BENCHMARK_JOB" = true ]; then warn "$*"; else die "$*"; fi
 }
 
-# For what run_benchmarks.sh warns about again later in a benchmark job.
+# For what a later message covers in a benchmark job: run_benchmarks.sh warns about a missing
+# tshark, and the installation warns when it fails after a failed apt-get update.
 warn_in_setup() {
   if [ "$BENCHMARK_JOB" = true ]; then log "$*"; else warn "$*"; fi
 }
 
+# Downloads $2 to $1. A transfer that stalls fails after about a minute, because a benchmark job
+# may otherwise hold the runner for days.
+download() {
+  curl -fsSL --connect-timeout 30 --speed-limit 1000 --speed-time 60 -o "$1" "$2"
+}
+
 MAY_SUDO=true
+SUDO_MODE=auto
 if [ "$BENCHMARK_JOB" = true ]; then
-  USE_SUDO="$(sudo_mode)"
-  if [ "$USE_SUDO" = false ]; then
+  SUDO_MODE="$(sudo_mode)"
+  if [ "$SUDO_MODE" = false ]; then
     MAY_SUDO=false
   fi
 fi
 HAVE_SUDO=false
 if ! is_windows && [ "$MAY_SUDO" = true ] && sudo -n true 2> /dev/null; then
   HAVE_SUDO=true
+fi
+# run_benchmarks.sh would stop for this too, but only after the environment is built.
+if [ "$SUDO_MODE" = true ] && [ "$HAVE_SUDO" != true ]; then
+  die "NWB_BENCHMARKS_USE_SUDO=true but passwordless sudo is not available for $USER_NAME."
 fi
 IS_ROOT=false
 if ! is_windows && [ "$(id -u 2> /dev/null || echo 1)" = "0" ]; then
@@ -117,6 +131,13 @@ log "State directory (everything below lives here): $STATE_DIR"
 # --- conda --------------------------------------------------------------------------
 group_start "conda"
 conda_root=""
+# Exists while the Miniforge installer runs. An interrupted installation can look complete to
+# find_conda_root, so when this is still there the installation starts over.
+installing_marker="$STATE_DIR/miniforge3.installing"
+if [ -z "${CONDA_ROOT:-}" ] && [ -e "$installing_marker" ]; then
+  log "An earlier Miniforge installation did not finish; removing what it left behind."
+  rm -rf "${STATE_DIR:?}/miniforge3"
+fi
 if other_conda="$(command -v conda 2> /dev/null)"; then
   log "Ignoring the conda on PATH ($other_conda): its environments would live outside _work."
 fi
@@ -133,11 +154,13 @@ elif [ "$INSTALL_CONDA" = true ]; then
   installer="Miniforge3-$(uname -s)-$(uname -m).sh"
   url="https://github.com/conda-forge/miniforge/releases/latest/download/$installer"
   log "No conda installation under _work; installing Miniforge into $conda_root from $url"
-  curl -fsSL -o "$TEMP_DIR/$installer" "$url"
+  download "$TEMP_DIR/$installer" "$url"
+  touch "$installing_marker"
   # -b: batch (accept the license, no prompts); -u: update an existing directory; -p: prefix
   bash "$TEMP_DIR/$installer" -b -u -p "$conda_root"
   rm -f "${TEMP_DIR:?}/${installer:?}"
   [ -f "$conda_root/etc/profile.d/conda.sh" ] || die "The Miniforge installer finished but $conda_root/etc/profile.d/conda.sh is missing."
+  rm -f "${installing_marker:?}"
   INSTALLED=true
   note "Miniforge was installed into \`$conda_root\`; the benchmarks action finds it there by itself."
 else
@@ -295,7 +318,7 @@ install_wireshark_app_macos() {
   dmg="$TEMP_DIR/wireshark.dmg"
   tools_dir="$STATE_DIR/tools"
   log "Downloading Wireshark from $url"
-  if ! curl -fsSL -o "$dmg" "$url"; then
+  if ! download "$dmg" "$url"; then
     optional_failed "Could not download Wireshark from $url. Take the current macOS ${arch} disk image link from https://www.wireshark.org/download.html and run the Set up runner workflow with wireshark_dmg_url set to it."
     return 1
   fi
@@ -358,14 +381,14 @@ install_tshark_linux() {
 group_start "tshark"
 tshark_bin="$(find_tshark || true)"
 if [ -z "$tshark_bin" ] && [ "$INSTALL_TSHARK" = true ]; then
-  if [ "$BENCHMARK_JOB" = true ] && [ "$HAVE_ROOT" != true ]; then
+  if is_windows; then
+    note "tshark is not installed. Install Wireshark (https://www.wireshark.org/download.html) and add \`tshark_path: C:\\\\Program Files\\\\Wireshark\\\\tshark.exe\` to the runner's workflow file."
+  elif [ "$BENCHMARK_JOB" = true ] && [ "$HAVE_ROOT" != true ]; then
     log "Not installing tshark: without root this job could not capture with it, and the network tracking benchmarks would fail instead of being skipped."
   elif is_macos; then
     if install_wireshark_app_macos; then
       tshark_bin="$(find_tshark || true)"
     fi
-  elif is_windows; then
-    note "tshark is not installed. Install Wireshark (https://www.wireshark.org/download.html) and add \`tshark_path: C:\\\\Program Files\\\\Wireshark\\\\tshark.exe\` to the runner's workflow file."
   elif ! install_cmd="$(linux_tshark_install_command)"; then
     note "tshark is not installed and none of apt-get, dnf, yum, zypper, pacman or apk was found. Install tshark yourself, then re-run this workflow."
   elif [ "$HAVE_ROOT" = true ]; then
@@ -470,7 +493,7 @@ elif ! is_windows; then
 fi
 if [ -n "$IFACE" ]; then
   log "Default network interface: $IFACE"
-else
+elif [ -z "${NWB_BENCHMARKS_NETWORK_INTERFACE:-}" ]; then
   note "The default network interface could not be detected. Add \`network_interface: <name>\` (e.g. en0, eth0, Ethernet) to the runner's workflow file."
 fi
 
